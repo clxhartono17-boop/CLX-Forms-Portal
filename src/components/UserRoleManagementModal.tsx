@@ -38,7 +38,7 @@ export const UserRoleManagementModal: React.FC<UserRoleManagementModalProps> = (
   const {
     registeredUsers,
     updateUserRole,
-    resetUserPassword, // Pastikan fungsi ini ada di AuthContext.tsx
+    resetUserPassword,
     refreshRegisteredUsers,
     isAdmin,
   } = useAuth();
@@ -47,7 +47,6 @@ export const UserRoleManagementModal: React.FC<UserRoleManagementModalProps> = (
   const [savingUserId, setSavingUserId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
-  // State untuk fitur Reset Password
   const [resetTargetUserId, setResetTargetUserId] = useState<string | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -84,7 +83,6 @@ export const UserRoleManagementModal: React.FC<UserRoleManagementModalProps> = (
     }
   };
 
-  // Handler untuk membuka/menutup form reset password
   const toggleResetPasswordForm = (userId: string) => {
     setFeedback(null);
     if (resetTargetUserId === userId) {
@@ -98,7 +96,6 @@ export const UserRoleManagementModal: React.FC<UserRoleManagementModalProps> = (
     }
   };
 
-  // Handler untuk menyimpan password baru
   const handlePasswordResetSubmit = async (userId: string, userName: string) => {
     if (newPassword.trim().length < 6) {
       setFeedback({
@@ -260,7 +257,6 @@ export const UserRoleManagementModal: React.FC<UserRoleManagementModalProps> = (
                     </div>
 
                     <div className="flex items-center space-x-2 shrink-0">
-                      {/* Tombol Reset Password */}
                       {!isPrimaryAdminAccount && (
                         <button
                           type="button"
@@ -294,11 +290,52 @@ export const UserRoleManagementModal: React.FC<UserRoleManagementModalProps> = (
                     </div>
                   </div>
 
-                  {/* Form Inline Reset Password */}
                   {isResettingThisUser && (
                     <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 animate-in fade-in slide-in-from-top-1 duration-150">
                       <div className="relative flex-1">
                         <input
                           type={showPassword ? 'text' : 'password'}
                           value={newPassword}
-                          onChange={e => setNewPassword(e.
+                          onChange={e => setNewPassword(e.target.value)}
+                          placeholder={`Masukkan password baru untuk ${u.name} (min. 6 karakter)...`}
+                          className="w-full pl-3 pr-9 py-1.5 text-xs bg-white border border-amber-300 rounded-lg focus:ring-2 focus:ring-amber-500 text-slate-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword(!showPassword)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                          aria-label={showPassword ? 'Sembunyikan password' : 'Lihat password'}
+                        >
+                          {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleResetPasswordForm(u.id)}
+                          disabled={savingUserId === u.id}
+                          className="px-3 py-1.5 text-xs font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePasswordResetSubmit(u.id, u.name)}
+                          disabled={savingUserId === u.id || newPassword.trim().length < 6}
+                          className="px-3 py-1.5 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-50 rounded-lg transition"
+                        >
+                          {savingUserId === u.id ? 'Menyimpan...' : 'Simpan Password Baru'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
