@@ -8,6 +8,7 @@ import {
   appendUserToMasterLogin,
   getGoogleAccessToken,
   autoSyncUserToGoogleSheet,
+  fetchUsersFromMasterLogin,
   hasServerSyncCapability,
   GoogleAuthUser
 } from '../utils/googleWorkspace.ts';
@@ -36,7 +37,7 @@ interface AuthContextType {
   updateUserRole: (userId: string, newRole: UserRole, newTitle?: string) => Promise<User>;
   resetUserPassword: (userId: string, newPassword: string) => Promise<User>;
   updateUserSignature: (userId: string, signatureUrl: string) => void;
-  refreshRegisteredUsers: () => Promise<void>;
+  refreshRegisteredUsers: () => Promise<User[]>;
   loginUser: (email: string, password?: string) => { success: boolean; message: string };
   logout: () => void;
   switchRegisteredUser: (userId: string) => void;
@@ -47,7 +48,6 @@ interface AuthContextType {
   setShowAuthModal: (show: boolean) => void;
   authModalMode: 'login' | 'register';
   setAuthModalMode: (mode: 'login' | 'register') => void;
-  // Google Workspace OAuth State
   googleUser: GoogleAuthUser | null;
   googleToken: string | null;
   isGoogleConnected: boolean;
@@ -214,35 +214,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [googleUser, setGoogleUser] = useState<GoogleAuthUser | null>(null);
   const [googleToken, setGoogleToken] = useState<string | null>(null);
 
-  const refreshRegisteredUsers = async () => {
+  /**
+   * Tarik data user terbaru dari API backend (/api/users) DAN Google Sheet tab "master Login"
+   * agar semua perangkat & browser selalu sinkron.
+   */
+  const refreshRegisteredUsers = async (): Promise<User[]> => {
+    let latestMerged = registeredUsers;
+
+    // 1. Coba ambil dari Node API (/api/users) jika tersedia
     try {
       const res = await fetch('/api/users', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data?.success && Array.isArray(data.users) && data.users.length > 0) {
-        setRegisteredUsers(prev => {
-          const merged = mergeUsersByEmail(prev, data.users);
-          setCurrentUser(curr => {
-            if (!curr) return curr;
-            const match = merged.find(
-              u => u.email.trim().toLowerCase() === curr.email.trim().toLowerCase()
-            );
-            return match
-              ? {
-                  ...curr,
-                  role: match.role,
-                  title: match.title,
-                  password: match.password || curr.password,
-                  signatureUrl: match.signatureUrl || curr.signatureUrl,
-                }
-              : curr;
-          });
-          return merged;
-        });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.success && Array.isArray(data.users) && data.users.length > 0) {
+          latestMerged = mergeUsersByEmail(latestMerged, data.users);
+        }
       }
     } catch {
-      // Static deploy without Node API: continue with localStorage users
+      // Abaikan jika deploy statis tanpa Node API
     }
+
+    // 2. Ambil langsung dari tab Google Sheet "master Login" (2-way sync)
+    try {
+      const sheetRes = await fetchUsersFromMasterLogin();
+      if (sheetRes.success && sheetRes.users.length > 0) {
+        latestMerged = mergeUsersByEmail(latestMerged, sheetRes.users);
+      }
+    } catch (err) {
+      console.warn('Sync users from master Login note:', err);
+    }
+
+    setRegisteredUsers(prev => {
+      const finalMerged = mergeUsersByEmail(prev, latestMerged);
+      setCurrentUser(curr => {
+        if (!curr) return curr;
+        const match = finalMerged.find(
+          u => u.email.trim().toLowerCase() === curr.email.trim().toLowerCase()
+        );
+        return match
+          ? {
+              ...curr,
+              role: match.role,
+              title: match.title,
+              password: match.password || curr.password,
+              signatureUrl: match.signatureUrl || curr.signatureUrl,
+            }
+          : curr;
+      });
+      return finalMerged;
+    });
+
+    return latestMerged;
   };
 
   useEffect(() => {
@@ -252,11 +274,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         refreshRegisteredUsers();
       }
     };
+    const onSyncUpdated = () => {
+      refreshRegisteredUsers();
+    };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
+    window.addEventListener('clx-autosync-updated', onSyncUpdated);
+    window.addEventListener('clx-google-connected', onSyncUpdated);
     return () => {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
+      window.removeEventListener('clx-autosync-updated', onSyncUpdated);
+      window.removeEventListener('clx-google-connected', onSyncUpdated);
     };
   }, []);
 
@@ -492,7 +521,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return updatedUser;
   };
 
-  // FUNGSI BARU: Reset Password oleh Admin
   const resetUserPassword = async (userId: string, newPassword: string): Promise<User> => {
     if (!isAdminUser(currentUser, googleUser)) {
       throw new Error(
@@ -554,18 +582,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, message: 'Harap masukkan alamat email perusahaan Anda.' };
     }
 
-    // STRICT CHECK: Pastikan trim() & toLowerCase() diterapkan di kedua sisi
     const found = registeredUsers.find(
       u => (u.email || '').trim().toLowerCase() === cleanEmail
     );
     if (!found) {
+      // Picu sinkronisasi latar belakang kalau-kalau user baru mendaftar di perangkat lain
+      refreshRegisteredUsers();
       return { 
         success: false, 
-        message: `Email "${cleanEmail}" belum terdaftar di sistem CLX! Anda harus melakukan registrasi akun baru terlebih dahulu.` 
+        message: `Email "${cleanEmail}" belum terdaftar di sistem CLX! Jika baru didaftarkan di perangkat lain, tunggu beberapa detik lalu coba klik Masuk kembali.` 
       };
     }
 
-    // STRICT CHECK: Validate password
     if (found.password && found.password.trim()) {
       if (!password || password.trim() !== found.password.trim()) {
         return { 
