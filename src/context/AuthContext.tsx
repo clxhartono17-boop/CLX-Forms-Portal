@@ -34,6 +34,7 @@ interface AuthContextType {
     signatureUrl?: string;
   }) => Promise<{ success: boolean; message: string; user: User }>;
   updateUserRole: (userId: string, newRole: UserRole, newTitle?: string) => Promise<User>;
+  resetUserPassword: (userId: string, newPassword: string) => Promise<User>;
   updateUserSignature: (userId: string, signatureUrl: string) => void;
   refreshRegisteredUsers: () => Promise<void>;
   loginUser: (email: string, password?: string) => { success: boolean; message: string };
@@ -59,10 +60,6 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 const REGISTERED_USERS_KEY = 'clx_registered_users_v4';
 const ACTIVE_USER_KEY = 'clx_active_user_v4';
 
-/**
- * Generates a clean SVG calligraphic signature dataUrl for built-in C-Level officers
- * so their digital signature always renders on screen and in PDFs.
- */
 function buildDefaultOfficerSignature(fullName: string, roleLabel: string): string {
   const safeName = fullName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const safeRole = roleLabel.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -74,8 +71,6 @@ function buildDefaultOfficerSignature(fullName: string, roleLabel: string): stri
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
-// Pre-registered official C-Level approval officers in Master Login
-// Staff/Maker & CSO accounts can be freely registered by anyone; CEO/COO/CFO are Admin-only
 const INITIAL_OFFICERS: User[] = [
   {
     id: 'usr_hartono_admin',
@@ -155,7 +150,7 @@ function mergeUsersByEmail(baseUsers: User[], incomingUsers: User[]): User[] {
   const byEmail = new Map<string, User>();
   for (const u of baseUsers) {
     const key = (u.email || '').trim().toLowerCase();
-    if (key) byEmail.set(key, u);
+    if (key) byEmail.set(key, { ...u, email: key });
   }
   for (const u of incomingUsers) {
     const key = (u.email || '').trim().toLowerCase();
@@ -167,9 +162,11 @@ function mergeUsersByEmail(baseUsers: User[], incomingUsers: User[]): User[] {
         ? {
             ...prev,
             ...u,
+            email: key,
+            password: u.password || prev.password,
             signatureUrl: u.signatureUrl || prev.signatureUrl,
           }
-        : u
+        : { ...u, email: key }
     );
   }
   return Array.from(byEmail.values());
@@ -191,7 +188,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return INITIAL_OFFICERS;
   });
 
-  // CRITICAL: Default to null! No unauthenticated user gets automatically logged in.
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     try {
       const saved = localStorage.getItem(ACTIVE_USER_KEY);
@@ -215,7 +211,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('register');
 
-  // Google Workspace Auth State
   const [googleUser, setGoogleUser] = useState<GoogleAuthUser | null>(null);
   const [googleToken, setGoogleToken] = useState<string | null>(null);
 
@@ -237,6 +232,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   ...curr,
                   role: match.role,
                   title: match.title,
+                  password: match.password || curr.password,
                   signatureUrl: match.signatureUrl || curr.signatureUrl,
                 }
               : curr;
@@ -351,22 +347,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cleanEmail = userData.email.trim().toLowerCase();
     const callerIsAdmin = isAdminUser(currentUser, googleUser);
 
-    // Enforce Admin-only restriction for CEO, COO, and CFO roles
     if (!canAssignRole(userData.role, callerIsAdmin)) {
       throw new Error(
         'Otoritas ditolak: Role COO, CFO, dan CEO hanya dapat ditentukan oleh Admin (clx.hartono17@gmail.com).'
       );
     }
 
-    // STRICT MANDATORY CHECK: Sign digital must be attached
     if (!hasMandatoryDigitalSignature(userData.signatureUrl)) {
       throw new Error(
         'Pendaftaran gagal: Tanda tangan digital (Sign Digital) bersifat mandatori dan wajib dilampirkan.'
       );
     }
 
-    // Check if email already registered
-    const existing = registeredUsers.find(u => u.email.toLowerCase() === cleanEmail);
+    const existing = registeredUsers.find(u => (u.email || '').trim().toLowerCase() === cleanEmail);
     if (existing) {
       throw new Error(`Email ${cleanEmail} sudah terdaftar! Silakan langsung login menggunakan kata sandi Anda.`);
     }
@@ -385,7 +378,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       signatureUrl: userData.signatureUrl,
     };
 
-    // Persist to shared Node server store so Admin & other devices see new registrations immediately
     try {
       const srvRes = await fetch('/api/users/register', {
         method: 'POST',
@@ -403,17 +395,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (srvErr?.message && (srvErr.message.includes('Otoritas ditolak') || srvErr.message.includes('sudah terdaftar'))) {
         throw srvErr;
       }
-      // On static deployment without /api/users, proceed with localStorage + Webhook
     }
 
-    // Save to local registered list
     setRegisteredUsers(prev => mergeUsersByEmail(prev, [newUser]));
-    // Keep Admin logged in when Admin registers another user; log public user straight into their new account
     if (!callerIsAdmin || !currentUser) {
       setCurrentUser(newUser);
     }
 
-    // Sync to Google Sheet tab "master Login" via Webhook or OAuth
     let sheetsSyncSuccess = false;
     let masterTabName = 'master Login';
     try {
@@ -432,7 +420,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       console.warn('Auto-sync user notice:', e);
     }
 
-    // Run backend Service Account fallback only if needed & configured
     if (!sheetsSyncSuccess && hasServerSyncCapability()) {
       try {
         await syncUserRegistrationToGoogleSheets(newUser);
@@ -505,6 +492,61 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return updatedUser;
   };
 
+  // FUNGSI BARU: Reset Password oleh Admin
+  const resetUserPassword = async (userId: string, newPassword: string): Promise<User> => {
+    if (!isAdminUser(currentUser, googleUser)) {
+      throw new Error(
+        'Otoritas ditolak: Hanya Admin (clx.hartono17@gmail.com) yang dapat mereset password pengguna.'
+      );
+    }
+
+    const cleanPassword = newPassword.trim();
+    if (cleanPassword.length < 6) {
+      throw new Error('Password baru minimal harus 6 karakter.');
+    }
+
+    const target = registeredUsers.find(u => u.id === userId);
+    if (!target) {
+      throw new Error('Pengguna tidak ditemukan.');
+    }
+
+    const updatedUser: User = {
+      ...target,
+      password: cleanPassword,
+    };
+
+    try {
+      const srvRes = await fetch(`/api/users/${encodeURIComponent(userId)}/password`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          password: cleanPassword,
+          requesterEmail: currentUser?.email || googleUser?.email || '',
+          userFallback: target,
+        }),
+      });
+      if (srvRes.status === 403 || srvRes.status === 400) {
+        const errData = await srvRes.json().catch(() => null);
+        throw new Error(errData?.error || 'Gagal mereset password pengguna.');
+      }
+    } catch (err: any) {
+      if (err?.message?.includes('Otoritas ditolak') || err?.message?.includes('tidak valid')) {
+        throw err;
+      }
+    }
+
+    setRegisteredUsers(prev => prev.map(u => (u.id === userId ? updatedUser : u)));
+    if (currentUser?.id === userId) {
+      setCurrentUser(updatedUser);
+    }
+
+    autoSyncUserToGoogleSheet(updatedUser).catch(err => {
+      console.warn('Background user password sync notice:', err);
+    });
+
+    return updatedUser;
+  };
+
   const loginUser = (email: string, password?: string): { success: boolean; message: string } => {
     const cleanEmail = email.trim().toLowerCase();
     
@@ -512,8 +554,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, message: 'Harap masukkan alamat email perusahaan Anda.' };
     }
 
-    // STRICT CHECK: User MUST exist in registered users
-    const found = registeredUsers.find(u => u.email.toLowerCase() === cleanEmail);
+    // STRICT CHECK: Pastikan trim() & toLowerCase() diterapkan di kedua sisi
+    const found = registeredUsers.find(
+      u => (u.email || '').trim().toLowerCase() === cleanEmail
+    );
     if (!found) {
       return { 
         success: false, 
@@ -555,6 +599,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoggedIn,
         registerUser,
         updateUserRole,
+        resetUserPassword,
         updateUserSignature,
         refreshRegisteredUsers,
         loginUser,
